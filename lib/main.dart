@@ -1,4 +1,7 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'data/app_controller.dart';
@@ -14,14 +17,30 @@ import 'theme/app_theme.dart';
 
 final appNavigatorKey = GlobalKey<NavigatorState>();
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SyncEngine.instance.setup();
-  final controller = AppController(DemoDataSource())..init();
+  final controller = AppController(DemoDataSource());
+  await controller.init();
   Reminders.instance.returnToRoot = () =>
       appNavigatorKey.currentState?.popUntil((route) => route.isFirst);
   Reminders.instance.init(controller);
   runApp(JluApp(controller: controller));
+}
+
+class _AppScrollBehavior extends MaterialScrollBehavior {
+  const _AppScrollBehavior();
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => child;
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const ClampingScrollPhysics();
 }
 
 class JluApp extends StatelessWidget {
@@ -35,11 +54,27 @@ class JluApp extends StatelessWidget {
       listenable: controller,
       builder: (context, _) => MaterialApp(
         title: 'JLU 云教务',
+        scrollBehavior: const _AppScrollBehavior(),
         navigatorKey: appNavigatorKey,
         debugShowCheckedModeBanner: false,
         theme: AppTheme.light(),
         darkTheme: AppTheme.dark(),
         themeMode: controller.themeMode,
+        builder: (context, child) {
+          final scheme = Theme.of(context).colorScheme;
+          final icons = scheme.brightness == Brightness.dark
+              ? Brightness.light
+              : Brightness.dark;
+          return AnnotatedRegion<SystemUiOverlayStyle>(
+            value: SystemUiOverlayStyle(
+              statusBarIconBrightness: icons,
+              systemNavigationBarIconBrightness: icons,
+              systemNavigationBarColor: scheme.surface,
+              systemNavigationBarContrastEnforced: false,
+            ),
+            child: child!,
+          );
+        },
         home: _Root(controller: controller),
       ),
     );
@@ -57,6 +92,35 @@ class _Root extends StatefulWidget {
 
 class _RootState extends State<_Root> with WidgetsBindingObserver {
   AppController get controller => widget.controller;
+  Timer? _examTick;
+
+  void _scheduleExamTick() {
+    _examTick?.cancel();
+    if (WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        (controller.tabIndex != 0 && controller.tabIndex != 3)) {
+      return;
+    }
+    final now = DateTime.now();
+    final pending = controller.upcomingExams;
+    if (pending.isEmpty &&
+        (controller.tabIndex != 0 || controller.schedule.isEmpty)) {
+      return;
+    }
+    var next = now
+        .copyWith(second: 0, millisecond: 0, microsecond: 0)
+        .add(const Duration(minutes: 1));
+    for (final exam in pending) {
+      for (final boundary in [exam.startsAt, exam.endsAt]) {
+        if (boundary != null &&
+            boundary.isAfter(now) &&
+            boundary.isBefore(next)) {
+          next = boundary;
+        }
+      }
+    }
+    _examTick = Timer(next.difference(now), () => setState(() {}));
+  }
+
   @override
   void initState() {
     super.initState();
@@ -66,7 +130,9 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _examTick?.cancel();
     if (state == AppLifecycleState.resumed) {
+      setState(() {});
       UpdateStatus.instance.check();
       Reminders.instance.refreshAccess().then(
         (_) => Reminders.instance.reschedule(),
@@ -76,6 +142,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _examTick?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -100,6 +167,7 @@ class _RootState extends State<_Root> with WidgetsBindingObserver {
             ),
           );
         }
+        _scheduleExamTick();
         final pages = <Widget>[
           HomeScreen(controller: controller),
           GradesScreen(controller: controller),

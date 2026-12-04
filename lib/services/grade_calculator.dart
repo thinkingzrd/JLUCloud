@@ -52,9 +52,27 @@ class GradeCalculator {
   /// 只保留该科目最高一次的成绩，避免重复计学分与拉低加权分。
   /// 非重修的重名课程（如每学期同名通识课）保留全部记录，不误合并。
   static List<Grade> effective(List<Grade> grades) {
-    final groups = <String, List<Grade>>{};
-    for (final g in grades) {
-      groups.putIfAbsent(g.courseName.trim(), () => []).add(g);
+    final codesByName = <String, Set<String>>{};
+    for (final grade in grades) {
+      final code = grade.courseCode?.trim();
+      if (code != null && code.isNotEmpty) {
+        (codesByName[grade.courseName.trim()] ??= {}).add(code);
+      }
+    }
+    final groups = <Object, List<Grade>>{};
+    for (final grade in grades.where((g) => g.hasReportedScore)) {
+      final name = grade.courseName.trim();
+      final code = grade.courseCode?.trim();
+      final known = codesByName[name];
+      final Object key;
+      if (code != null && code.isNotEmpty) {
+        key = ('code', code);
+      } else if (known == null) {
+        key = ('name', name);
+      } else {
+        key = known.length == 1 ? ('code', known.single) : grade;
+      }
+      (groups[key] ??= []).add(grade);
     }
     final out = <Grade>[];
     for (final list in groups.values) {
@@ -131,10 +149,7 @@ class GradeCalculator {
     required double maxValue,
   }) {
     if (remainingCredits <= 0) {
-      return const GoalResult(
-        possible: false,
-        message: '没有剩余学分可调整了',
-      );
+      return const GoalResult(possible: false, message: '没有剩余学分可调整了');
     }
 
     final totalCredits = currentCredits + remainingCredits;

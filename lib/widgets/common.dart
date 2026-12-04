@@ -29,24 +29,39 @@ class GradeFilterPicker extends StatelessWidget {
           children: [
             Icon(Icons.filter_list, size: 16, color: scheme.onSurfaceVariant),
             const SizedBox(width: 4),
-            DropdownButtonHideUnderline(
-              child: DropdownButton<GradeFilter>(
-                value: value,
-                dropdownColor: scheme.surfaceContainerHigh,
-                borderRadius: BorderRadius.circular(12),
-                isDense: true,
-                style: TextStyle(
-                  color: scheme.onSurface,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
+            Flexible(
+              child: DropdownButtonHideUnderline(
+                child: DropdownButton<GradeFilter>(
+                  isExpanded: true,
+                  itemHeight: null,
+                  selectedItemBuilder: (_) => [
+                    for (final m in GradeFilter.values)
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: Text(
+                          m.label,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                  ],
+                  value: value,
+                  dropdownColor: scheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(12),
+                  isDense: true,
+                  style: TextStyle(
+                    color: scheme.onSurface,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  items: [
+                    for (final m in GradeFilter.values)
+                      DropdownMenuItem(value: m, child: Text(m.label)),
+                  ],
+                  onChanged: (m) {
+                    if (m != null) onChanged(m);
+                  },
                 ),
-                items: [
-                  for (final m in GradeFilter.values)
-                    DropdownMenuItem(value: m, child: Text(m.label)),
-                ],
-                onChanged: (m) {
-                  if (m != null) onChanged(m);
-                },
               ),
             ),
           ],
@@ -269,6 +284,19 @@ class SemesterPicker extends StatelessWidget {
       ),
       child: DropdownButtonHideUnderline(
         child: DropdownButton<Semester>(
+          isExpanded: true,
+          itemHeight: null,
+          selectedItemBuilder: (_) => [
+            for (final s in semesters)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  s.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+          ],
           value: selected,
           isDense: true,
           borderRadius: BorderRadius.circular(16),
@@ -286,6 +314,48 @@ class SemesterPicker extends StatelessWidget {
           },
         ),
       ),
+    );
+  }
+}
+
+/// 首页和考试列表使用相同的开考倒计时。
+class ExamCountdown extends StatelessWidget {
+  const ExamCountdown({super.key, required this.exam});
+
+  final Exam exam;
+
+  @override
+  Widget build(BuildContext context) {
+    final remaining = exam.startsAt?.difference(DateTime.now());
+    final countingDown = remaining != null && remaining > Duration.zero;
+    final minutes = remaining == null
+        ? 0
+        : (remaining.inMicroseconds / Duration.microsecondsPerMinute).ceil();
+    final label = remaining == null
+        ? '时间待定'
+        : countingDown
+        ? '${minutes ~/ 1440}天${minutes ~/ 60 % 24}时${minutes % 60}分'
+        : '已开考';
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Text(
+          label,
+          style: TextStyle(
+            color: Theme.of(context).colorScheme.primary,
+            fontWeight: FontWeight.w800,
+            fontSize: 15,
+          ),
+        ),
+        if (countingDown)
+          Text(
+            '剩余',
+            style: TextStyle(
+              fontSize: 11,
+              color: Theme.of(context).colorScheme.outline,
+            ),
+          ),
+      ],
     );
   }
 }

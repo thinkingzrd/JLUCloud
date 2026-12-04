@@ -10,11 +10,11 @@ class JluParser {
   static List<Map<String, dynamic>> _rows(String text, String key) {
     final json = jsonDecode(text) as Map<String, dynamic>;
     final datas = json['datas'];
-    if (datas is! Map<String, dynamic>) return [];
+    if (datas is! Map<String, dynamic>) throw FormatException('缺少 $key 数据');
     final node = datas[key];
-    if (node is! Map<String, dynamic>) return [];
+    if (node is! Map<String, dynamic>) throw FormatException('缺少 $key 模块');
     final rows = node['rows'];
-    if (rows is! List) return [];
+    if (rows is! List) throw FormatException('缺少 $key 记录');
     return rows.whereType<Map<String, dynamic>>().toList();
   }
 
@@ -23,10 +23,26 @@ class JluParser {
   }
 
   static List<ScheduleItem> schedule(String text) {
-    return _rows(
-      text,
-      'cxxszhxqkb',
-    ).map(_toSchedule).whereType<ScheduleItem>().toList();
+    return scheduleRows(_rows(text, 'cxxszhxqkb'));
+  }
+
+  static List<ScheduleItem> scheduleRows(List<Map<String, dynamic>> rows) {
+    final unplacedCodes = <String>{};
+    final unplacedNames = <String>{};
+    final unplacedWithoutCode = <String>{};
+    for (final row in rows.where((row) => !_hasSlot(row))) {
+      final code = row['KCH']?.toString().trim() ?? '';
+      final name = (row['KCM'] ?? row['XSKCM'])?.toString().trim() ?? '';
+      if (code.isNotEmpty) unplacedCodes.add(code);
+      if (name.isNotEmpty) {
+        unplacedNames.add(name);
+        if (code.isEmpty) unplacedWithoutCode.add(name);
+      }
+    }
+    return [
+      for (final row in rows.where(_hasSlot))
+        ?_toSchedule(row, unplacedCodes, unplacedNames, unplacedWithoutCode),
+    ];
   }
 
   static List<Exam> exams(String text) {
@@ -57,10 +73,22 @@ class JluParser {
     return out;
   }
 
-  static int currentWeek(String text) {
+  static int? currentWeek(String text) {
     final rows = _rows(text, 'dqzc');
-    if (rows.isEmpty) return 1;
-    return _num(rows.first['ZC'])?.toInt() ?? 1;
+    if (rows.isEmpty) return null;
+    return _num(rows.first['ZC'])?.toInt();
+  }
+
+  static String? recordOwner(String text, String module, {String? pageOwner}) {
+    final owners = _rows(text, module)
+        .map((row) => row['XH']?.toString().trim())
+        .whereType<String>()
+        .where((id) => id.isNotEmpty)
+        .toSet();
+    if (pageOwner != null && pageOwner.trim().isNotEmpty)
+      owners.add(pageOwner.trim());
+    if (owners.length > 1) throw const FormatException('教务记录的所属账号不一致');
+    return owners.singleOrNull;
   }
 
   static String studentName(String text) {
@@ -78,6 +106,8 @@ class JluParser {
     final semesterId = (r['XNXQDM'] as String?) ?? '';
     return Grade(
       courseName: name,
+      courseCode: r['KCH']?.toString(),
+      hasReportedScore: score != null,
       score: score ?? 0,
       credit: credit,
       kind: _kind(r['KCXZDM_DISPLAY']),
@@ -88,30 +118,44 @@ class JluParser {
     );
   }
 
-  static ScheduleItem? _toSchedule(Map<String, dynamic> r) {
+  static bool _hasSlot(Map<String, dynamic> row) {
+    final weekday = _num(row['SKXQ']);
+    final start = _num(row['KSJC']);
+    final end = _num(row['JSJC']);
+    return weekday != null &&
+        weekday >= 1 &&
+        weekday <= 7 &&
+        start != null &&
+        start >= 1 &&
+        end != null &&
+        end >= start;
+  }
+
+  static ScheduleItem? _toSchedule(
+    Map<String, dynamic> r,
+    Set<String> unplacedCodes,
+    Set<String> unplacedNames,
+    Set<String> unplacedWithoutCode,
+  ) {
     final name = (r['KCM'] as String?) ?? (r['XSKCM'] as String?);
-    final weekday = _num(r['SKXQ'])?.toInt();
-    final start = _num(r['KSJC'])?.toInt();
-    final end = _num(r['JSJC'])?.toInt();
-    if (name == null ||
-        weekday == null ||
-        start == null ||
-        end == null ||
-        weekday < 1 ||
-        weekday > 7) {
-      return null;
-    }
+    if (name == null) return null;
+    final code = r['KCH']?.toString().trim() ?? '';
     final loc = [
       r['JXLDM_DISPLAY'],
       r['JASMC'],
     ].where((x) => x != null && x.toString().isNotEmpty).join(' ');
     return ScheduleItem(
+      courseCode: r['KCH']?.toString(),
       courseName: name,
       teacher: (r['SKJS'] as String?) ?? '',
       location: loc,
-      weekday: weekday,
-      startSection: start,
-      endSection: end,
+      weekday: _num(r['SKXQ'])!.toInt(),
+      startSection: _num(r['KSJC'])!.toInt(),
+      endSection: _num(r['JSJC'])!.toInt(),
+      hasUnplacedSessions: code.isEmpty
+          ? unplacedNames.contains(name.trim())
+          : unplacedCodes.contains(code) ||
+                unplacedWithoutCode.contains(name.trim()),
       weeks: (r['ZCMC'] as String?) ?? '',
       kind: _scheduleKind(r['KCXZDM_DISPLAY'] ?? r['KCXZ_DISPLAY']),
     );
@@ -121,11 +165,17 @@ class JluParser {
     final name = (r['KCM'] as String?) ?? (r['KSM'] as String?);
     if (name == null) return null;
     final dateStr = (r['KSRQ'] as String?) ?? (r['KSSJ'] as String?);
-    final date = DateTime.tryParse('$dateStr'.replaceFirst(' ', 'T'));
+    final time = (r['KSSJMS'] as String?) ?? (r['KSAP'] as String?) ?? '';
+    final dateInTime = RegExp(r'^\s*(\d{4}-\d{2}-\d{2})').firstMatch(time)?[1];
+    final date =
+        DateTime.tryParse('$dateStr'.replaceFirst(' ', 'T')) ??
+        DateTime.tryParse(dateInTime ?? '');
     return Exam(
       courseName: name,
-      date: date ?? DateTime.now(),
-      time: (r['KSSJMS'] as String?) ?? (r['KSAP'] as String?) ?? '',
+      courseCode: r['KCH']?.toString(),
+      hasPublishedDate: date != null,
+      date: date ?? DateTime.fromMillisecondsSinceEpoch(0),
+      time: time,
       location: _firstText(r, const [
         'KSDD_DISPLAY',
         'KSDD',

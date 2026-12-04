@@ -56,9 +56,9 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
 
   /// 目标反推的“当前”数据：取全部课程（不再按筛选）。
   void _refreshGoalCurrent() {
-    final res = GradeCalculator.summarize(c.effectiveGrades);
-    final credits = GradeCalculator.earnedCredits(c.effectiveGrades);
-    _curCreditCtl.text = _fmtCredit(credits);
+    _goalResult = null;
+    final res = c.overall;
+    _curCreditCtl.text = _fmtCredit(res.totalCredits);
     _curValueCtl.text =
         _metricGpa ? formatGpa(res.gpa) : formatScore(res.weightedScore);
   }
@@ -84,6 +84,7 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     if (sc != null) _savedTargetScore = sc;
     if (gp != null) _savedTargetGpa = gp;
     if (!mounted) return;
+    _clearGoalResult();
     _remCreditCtl.text = _fmtCredit(_savedRemaining);
     _targetValueCtl.text = _fmtTarget(_metricGpa ? _savedTargetGpa : _savedTargetScore);
   }
@@ -108,13 +109,13 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
     SharedPreferences.getInstance().then((p) => p.setDouble(key, v));
   }
 
-  String _key(Grade g) => '${g.semesterId}|${g.courseName}|${g.nature.name}';
+  String _key(Grade g) => '${g.semesterId}|${g.courseCode ?? ''}|${g.courseName}|${g.nature.name}';
 
   List<Grade> get _visibleGrades {
     var list = _semesterId == null
         ? c.effectiveGrades
         : c.gradesForSemester(_semesterId!);
-    list = list.where(_filterMode.test).toList();
+    list = list.where((g) => g.hasReportedScore && _filterMode.test(g)).toList();
     return list;
   }
 
@@ -192,11 +193,11 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
           onChanged: (m) => setState(() => _filterMode = m),
         ),
         const SizedBox(height: 10),
-        Row(
+        Wrap(
+          spacing:8, crossAxisAlignment:WrapCrossAlignment.center,
           children: [
             Text('已选 ${_selectedKeys.length} 门',
                 style: const TextStyle(fontWeight: FontWeight.w700)),
-            const Spacer(),
             TextButton(onPressed: _selectAllVisible, child: const Text('全选')),
             TextButton(onPressed: _clearSelection, child: const Text('清空')),
           ],
@@ -246,24 +247,11 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
-        subtitle: Text(
-          '${g.semesterLabel} · ${g.kind.label} · ${g.nature.label}',
-          style: const TextStyle(fontSize: 12),
-        ),
-        secondary: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Text(formatScore(g.score),
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w800,
-                    color: gradeColor(g.score,
-                        dark: Theme.of(context).brightness == Brightness.dark))),
-            Text('${g.credit.toStringAsFixed(1)}学分',
-                style: const TextStyle(fontSize: 11)),
-          ],
-        ),
+        subtitle: Column(crossAxisAlignment: CrossAxisAlignment.start,children:[
+          Text('${g.semesterLabel} · ${g.kind.label} · ${g.nature.label}', style:const TextStyle(fontSize:12)),
+          Text('${formatScore(g.score)} 分 · ${g.credit.toStringAsFixed(1)} 学分',
+            style:TextStyle(fontSize:12,color:Theme.of(context).colorScheme.primary)),
+        ]),
       ),
     );
   }
@@ -284,8 +272,8 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
               ],
             ),
             const Divider(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              spacing:12,alignment: WrapAlignment.spaceBetween,
               children: [
                 Text('选中 ${_selectedGrades.length} 门',
                     style: TextStyle(fontSize: 12, color: scheme.onSurfaceVariant)),
@@ -374,7 +362,10 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
       padding: const EdgeInsets.only(bottom: 12),
       child: TextField(
         controller: ctl,
-        onChanged: onChanged,
+        onChanged: (text) {
+          _clearGoalResult();
+          onChanged?.call(text);
+        },
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         inputFormatters: [
           FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
@@ -385,6 +376,10 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
   }
 
   GoalResult? _goalResult;
+
+  void _clearGoalResult() {
+    if (_goalResult != null) setState(() => _goalResult = null);
+  }
 
   void _runGoal() {
     final curCredits = double.tryParse(_curCreditCtl.text);
@@ -439,8 +434,8 @@ class _CalculatorScreenState extends State<CalculatorScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.end,
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.end,
               children: [
                 Text('剩余学分需达 ',
                     style: TextStyle(color: scheme.onSurfaceVariant, fontSize: 14)),

@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../data/app_controller.dart';
+import '../models/models.dart';
 import 'course_appearance.dart';
 import 'update_status.dart';
 
@@ -56,13 +57,8 @@ class ReminderSettings {
 
 String clockText(int minutes) =>
     '${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}';
-DateTime? startClock(DateTime date, String text) {
-  final m = RegExp(r'(\d{1,2})[:：](\d{2})').firstMatch(text);
-  if (m == null) return null;
-  final h = int.parse(m[1]!), n = int.parse(m[2]!);
-  if (h > 23 || n > 59) return null;
-  return DateTime(date.year, date.month, date.day, h, n);
-}
+DateTime? startClock(DateTime date, String text) =>
+    clockTimesOn(date, text).firstOrNull;
 
 List<Map<String, dynamic>> buildReminders(
   AppController c,
@@ -89,9 +85,8 @@ List<Map<String, dynamic>> buildReminders(
 
   final summaries = <DateTime, List<String>>{};
   for (final entry in c.savedSchedules.entries) {
-    final raw =
-        c.customStarts[entry.key] ??
-        AppController.semesterStartDates[entry.key];
+    if (c.scheduleIsStale(entry.key)) continue;
+    final raw = c.semesterStart(entry.key);
     final first = raw == null ? null : DateTime.tryParse(raw);
     if (first == null) continue;
     for (var day = 0; day < horizonDays; day++) {
@@ -149,8 +144,9 @@ List<Map<String, dynamic>> buildReminders(
   }
   if (s.exams) {
     for (final entry in c.savedExams.entries) {
+      if (c.examsAreStale(entry.key)) continue;
       for (final x in entry.value) {
-        final at = startClock(x.date, x.time);
+        final at = x.startsAt;
         if (at == null) continue;
         add(
           'exam|${entry.key}|${x.courseName}|${at.toIso8601String()}',

@@ -51,6 +51,7 @@ class _CampusNoticeBrowserState extends State<CampusNoticeBrowser> {
         (defaultTargetPlatform == TargetPlatform.android ||
             defaultTargetPlatform == TargetPlatform.iOS)) {
       _controller = WebViewController()
+        ..setOverScrollMode(WebViewOverScrollMode.never)
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..addJavaScriptChannel(
           'NoticeAttachments',

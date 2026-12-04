@@ -61,7 +61,10 @@ void main() {
         script.contains('?vpn-12-o2-iedu.jlu.edu.cn'),
         base.contains('vpn.jlu.edu.cn'),
       );
-      controller.message('{"t":"expired"}');
+      final run = int.parse(RegExp(r'run = (\d+)').firstMatch(script)![1]!);
+      controller.message('{"t":"expired","run":${run - 1}}');
+      expect(app.syncing, isTrue);
+      controller.message('{"t":"expired","run":$run}');
       expect(await result, SyncResult.sessionExpired);
       expect(app.syncing, isFalse);
       app.dispose();

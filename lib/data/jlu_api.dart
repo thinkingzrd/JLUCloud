@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../models/models.dart';
 import '../services/gpa.dart';
 import 'data_source.dart';
+import 'jlu_parser.dart';
 
 /// 一次登录会话（网瑞达 webvpn）。
 class JluSession {
@@ -112,7 +113,7 @@ class JluRemoteDataSource implements JluDataSource {
       referer: _referer('wdkb'),
     );
     final rows = _rows(json, 'cxxszhxqkb');
-    return rows.map(_toScheduleItem).whereType<ScheduleItem>().toList();
+    return JluParser.scheduleRows(rows);
   }
 
   /// 考试安排：cxxsksap.do。
@@ -121,7 +122,7 @@ class JluRemoteDataSource implements JluDataSource {
     final param = jsonEncode({'XNXQDM': semesterId, '*order': '-KSRQ,-KSSJMS'});
     final json = await _post(
       'jwapp/sys/studentWdksapApp/WdksapController/cxxsksap.do',
-      form: {'requestParamStr': Uri.encodeComponent(param)},
+      form: {'requestParamStr': param},
       referer: _referer('studentWdksapApp'),
     );
     final rows = _rows(json, 'cxxsksap');
@@ -152,6 +153,8 @@ class JluRemoteDataSource implements JluDataSource {
 
     return Grade(
       courseName: name,
+      courseCode: r['KCH']?.toString(),
+      hasReportedScore: score != null,
       score: score ?? 0,
       credit: credit,
       kind: _kind(r['KCXZDM_DISPLAY']),
@@ -162,43 +165,21 @@ class JluRemoteDataSource implements JluDataSource {
     );
   }
 
-  ScheduleItem? _toScheduleItem(Map<String, dynamic> r) {
-    final name = (r['KCM'] as String?) ?? (r['XSKCM'] as String?);
-    final weekday = _num(r['SKXQ'])?.toInt();
-    final start = _num(r['KSJC'])?.toInt();
-    final end = _num(r['JSJC'])?.toInt();
-    if (name == null ||
-        weekday == null ||
-        start == null ||
-        end == null ||
-        weekday < 1 ||
-        weekday > 7) {
-      return null;
-    }
-    final loc = [
-      r['JXLDM_DISPLAY'],
-      r['JASMC'],
-    ].where((x) => x != null && x.toString().isNotEmpty).join(' ');
-    return ScheduleItem(
-      courseName: name,
-      teacher: (r['SKJS'] as String?) ?? '',
-      location: loc,
-      weekday: weekday,
-      startSection: start,
-      endSection: end,
-      weeks: (r['ZCMC'] as String?) ?? '',
-    );
-  }
-
   Exam? _toExam(Map<String, dynamic> r) {
     final name = (r['KCM'] as String?) ?? (r['KSM'] as String?);
     if (name == null) return null;
     final dateStr = (r['KSRQ'] as String?) ?? (r['KSSJ'] as String?);
-    final date = DateTime.tryParse('$dateStr'.replaceFirst(' ', 'T'));
+    final time = (r['KSSJMS'] as String?) ?? (r['KSAP'] as String?) ?? '';
+    final dateInTime = RegExp(r'^\s*(\d{4}-\d{2}-\d{2})').firstMatch(time)?[1];
+    final date =
+        DateTime.tryParse('$dateStr'.replaceFirst(' ', 'T')) ??
+        DateTime.tryParse(dateInTime ?? '');
     return Exam(
       courseName: name,
-      date: date ?? DateTime.now(),
-      time: (r['KSSJMS'] as String?) ?? (r['KSAP'] as String?) ?? '',
+      courseCode: r['KCH']?.toString(),
+      hasPublishedDate: date != null,
+      date: date ?? DateTime.fromMillisecondsSinceEpoch(0),
+      time: time,
       location: _firstText(r, const [
         'KSDD_DISPLAY',
         'KSDD',

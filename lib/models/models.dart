@@ -77,6 +77,8 @@ class Semester {
 /// 一门课的一条成绩记录。
 class Grade {
   final String courseName;
+  final String? courseCode;
+  final bool hasReportedScore;
   final double score;
   final double credit;
   final CourseKind kind;
@@ -87,6 +89,8 @@ class Grade {
 
   const Grade({
     required this.courseName,
+    this.courseCode,
+    this.hasReportedScore = true,
     required this.score,
     required this.credit,
     required this.kind,
@@ -101,6 +105,8 @@ class Grade {
 
   Map<String, dynamic> toJson() => {
     'n': courseName,
+    if (courseCode != null) 'code': courseCode,
+    'reported': hasReportedScore,
     's': score,
     'c': credit,
     'k': kind.index,
@@ -111,6 +117,8 @@ class Grade {
   };
 
   static Grade fromJson(Map<String, dynamic> j) => Grade(
+    courseCode: j['code'] as String?,
+    hasReportedScore: j['reported'] as bool? ?? (j['s'] is num && j['s'] != 0),
     courseName: j['n'] as String? ?? '',
     score: (j['s'] as num?)?.toDouble() ?? 0,
     credit: (j['c'] as num?)?.toDouble() ?? 0,
@@ -125,6 +133,7 @@ class Grade {
 /// 课表中的一节课（一周内某个时间段）。
 class ScheduleItem {
   final String courseName;
+  final String? courseCode;
   final String teacher;
   final String location;
   final int weekday; // 1..7（周一..周日）
@@ -132,11 +141,13 @@ class ScheduleItem {
   final int endSection; // 第几节结束
   final String weeks; // 例如 "1-16周"
   final CourseKind? kind; // 课表接口未提供时为空
+  final bool hasUnplacedSessions;
   final bool adjusted; // 是否调课
   final bool conflict; // 是否时间冲突
 
   const ScheduleItem({
     required this.courseName,
+    this.courseCode,
     required this.teacher,
     required this.location,
     required this.weekday,
@@ -144,20 +155,28 @@ class ScheduleItem {
     required this.endSection,
     required this.weeks,
     this.kind,
+    this.hasUnplacedSessions = false,
     this.adjusted = false,
     this.conflict = false,
   });
+
+  (String, String) get courseIdentity {
+    final code = courseCode?.trim() ?? '';
+    return code.isEmpty ? ('name', courseName.trim()) : ('code', code);
+  }
 
   int get span => endSection - startSection + 1;
 
   Map<String, dynamic> toJson() => {
     'n': courseName,
+    if (courseCode != null) 'code': courseCode,
     't': teacher,
     'l': location,
     'w': weekday,
     'st': startSection,
     'e': endSection,
     'wk': weeks,
+    if (hasUnplacedSessions) 'unplaced': true,
     'k': kind?.index,
     'a': adjusted,
     'cf': conflict,
@@ -165,21 +184,36 @@ class ScheduleItem {
 
   static ScheduleItem fromJson(Map<String, dynamic> j) => ScheduleItem(
     courseName: j['n'] as String? ?? '',
+    courseCode: j['code'] as String?,
     teacher: j['t'] as String? ?? '',
     location: j['l'] as String? ?? '',
     weekday: (j['w'] as num?)?.toInt() ?? 1,
     startSection: (j['st'] as num?)?.toInt() ?? 1,
     endSection: (j['e'] as num?)?.toInt() ?? 1,
     weeks: j['wk'] as String? ?? '',
+    hasUnplacedSessions: j['unplaced'] == true,
     kind: j['k'] == null ? null : CourseKind.values[(j['k'] as num).toInt()],
     adjusted: j['a'] as bool? ?? false,
     conflict: j['cf'] as bool? ?? false,
   );
 }
 
+/// 提取教务时段中的钟点，兼容带日期、星期和全角冒号的文本。
+Iterable<DateTime> clockTimesOn(DateTime date, String text) sync* {
+  for (final match in RegExp(r'(\d{1,2})[:：](\d{2})').allMatches(text)) {
+    final hour = int.parse(match[1]!);
+    final minute = int.parse(match[2]!);
+    if (hour < 24 && minute < 60) {
+      yield DateTime(date.year, date.month, date.day, hour, minute);
+    }
+  }
+}
+
 /// 一场考试安排。
 class Exam {
   final String courseName;
+  final String? courseCode;
+  final bool hasPublishedDate;
   final DateTime date;
   final String time; // 例如 "08:00-10:00"
   final String location;
@@ -187,27 +221,60 @@ class Exam {
 
   const Exam({
     required this.courseName,
+    this.courseCode,
+    this.hasPublishedDate = true,
     required this.date,
     required this.time,
     required this.location,
     required this.seat,
   });
 
-  bool get finished => date.isBefore(DateTime.now());
+  DateTime? get startsAt => !hasPublishedDate
+      ? null
+      : clockTimesOn(date, time).firstOrNull ??
+            (date.hour != 0 || date.minute != 0 ? date : null);
+
+  DateTime get endsAt {
+    final clocks = clockTimesOn(date, time).take(2).toList();
+    if (clocks.length < 2) return DateTime(date.year, date.month, date.day + 1);
+    final end = clocks.last;
+    return end.isBefore(clocks.first) ? end.add(const Duration(days: 1)) : end;
+  }
+
+  bool inProgressAt(DateTime now) {
+    final start = startsAt;
+    return start != null && !now.isBefore(start) && now.isBefore(endsAt);
+  }
+
+  bool get finished => hasPublishedDate && !DateTime.now().isBefore(endsAt);
 
   Map<String, dynamic> toJson() => {
     'n': courseName,
+    if (courseCode != null) 'code': courseCode,
+    'publishedDate': hasPublishedDate,
     'd': date.millisecondsSinceEpoch,
     't': time,
     'l': location,
     's': seat,
   };
 
-  static Exam fromJson(Map<String, dynamic> j) => Exam(
-    courseName: j['n'] as String? ?? '',
-    date: DateTime.fromMillisecondsSinceEpoch((j['d'] as num?)?.toInt() ?? 0),
-    time: j['t'] as String? ?? '',
-    location: j['l'] as String? ?? '',
-    seat: j['s'] as String? ?? '',
-  );
+  static Exam fromJson(Map<String, dynamic> j) {
+    final date = DateTime.fromMillisecondsSinceEpoch(
+      (j['d'] as num?)?.toInt() ?? 0,
+    );
+    return Exam(
+      courseCode: j['code'] as String?,
+      hasPublishedDate:
+          j['publishedDate'] as bool? ??
+          (j['d'] is num &&
+              date.millisecondsSinceEpoch > 0 &&
+              date.second == 0 &&
+              date.millisecond == 0),
+      courseName: j['n'] as String? ?? '',
+      date: date,
+      time: j['t'] as String? ?? '',
+      location: j['l'] as String? ?? '',
+      seat: j['s'] as String? ?? '',
+    );
+  }
 }

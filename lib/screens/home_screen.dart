@@ -4,13 +4,13 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../data/app_controller.dart';
-import '../data/sync_engine.dart';
+import 'academic_refresh.dart';
 import '../models/models.dart';
+import '../widgets/common.dart';
 import '../services/app_update_service.dart';
 import '../services/update_status.dart';
 import '../theme/app_theme.dart';
 import 'login_screen.dart';
-import '../services/session_store.dart';
 import 'campus_notices_screen.dart';
 import 'settings_screen.dart';
 
@@ -35,8 +35,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final loggedIn = controller.grades.isNotEmpty;
-    final next = controller.upcomingExams.isEmpty
+    final loggedIn = controller.hasRealData;
+    final next =
+        controller.examsAreStale(controller.currentSemester?.id) ||
+            controller.upcomingExams.isEmpty
         ? null
         : controller.upcomingExams.first;
 
@@ -70,7 +72,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 const SizedBox(height: 14),
                 Builder(
                   builder: (context) {
-                    final loggedIn = controller.grades.isNotEmpty;
                     MaterialPageRoute accountRoute() => MaterialPageRoute(
                       builder: (_) => Scaffold(
                         appBar: AppBar(title: const Text('账户 / 数据同步')),
@@ -100,7 +101,10 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                                 onPressed: controller.syncing
                                     ? null
-                                    : () => _refreshData(context),
+                                    : () => refreshAcademicData(
+                                        context,
+                                        controller,
+                                      ),
                                 icon: const Icon(Icons.sync),
                                 label: const Text('刷新数据'),
                               ),
@@ -209,92 +213,13 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<void> _refreshData(BuildContext context) async {
-    final result = await SyncEngine.instance.refresh(controller);
-    if (!context.mounted) return;
-    if (result == SyncResult.sessionExpired ||
-        result == SyncResult.failed ||
-        result == SyncResult.timedOut) {
-      await _showRefreshFailure(
-        context,
-        result == SyncResult.sessionExpired
-            ? '登录已过期，请重新登录。'
-            : result == SyncResult.timedOut
-            ? '刷新超时，请检查网络或重新登录。'
-            : '刷新失败，请检查网络或重新登录。',
-      );
-      return;
-    }
-    final summary = SyncEngine.instance.lastSummary;
-    final text = summary == null
-        ? '数据刷新完成'
-        : '成绩 ${summary.gradeCount} 条 · 课表 ${summary.courseCount} 门 · 考试 ${summary.examCount} 场';
-    final failed = summary?.failedCategories ?? const <String>[];
-    if (failed.isNotEmpty) {
-      await _showRefreshFailure(
-        context,
-        '部分刷新成功：$text；${failed.join('、')}获取失败。',
-        partial: true,
-      );
-    } else {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text('刷新完成：$text')));
-    }
-  }
-
-  Future<void> _showRefreshFailure(
-    BuildContext context,
-    String reason, {
-    bool partial = false,
-  }) async {
-    final relogin = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(partial ? '部分数据未更新' : '刷新未完成'),
-        content: Text(
-          '$reason\n${partial ? '未更新的数据保留原记录。' : '本地数据和原获取时间已保留。'}',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('重新登录'),
-          ),
-        ],
-      ),
-    );
-    if (relogin == true && context.mounted)
-      await _openRelogin(context, '请重新完成教务认证');
-  }
-
-  Future<void> _openRelogin(BuildContext context, String reason) async {
-    await SessionStore.clearCookies();
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
-    final refreshed = await Navigator.of(context).push<bool>(
-      MaterialPageRoute(
-        builder: (_) => Scaffold(
-          appBar: AppBar(title: const Text('重新登录')),
-          body: LoginScreen(controller: controller, forceLogin: true),
-        ),
-      ),
-    );
-    if (!context.mounted) return;
-    if (refreshed == true) {
-      ScaffoldMessenger.of(context)
-          .showSnackBar(const SnackBar(content: Text('登录成功，数据已刷新')));
-    }
-  }
-
   Widget _completionCard(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final total = controller.totalSemesterClasses;
-    final done = controller.completedSemesterClasses;
+    final completed = controller.completedAt(DateTime.now());
+    final done = completed.classes;
     final totalSections = controller.totalSemesterSections;
-    final doneSections = controller.completedSemesterSections;
+    final doneSections = completed.sections;
     final frac = totalSections == 0 ? 0.0 : doneSections / totalSections;
     return Container(
       padding: const EdgeInsets.all(16),
@@ -344,7 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  frac > 0 ? '按第一周星期一推算' : '暂无课表',
+                  total > 0 ? '按课表及下课时间推算' : '暂无课表',
                   style: TextStyle(fontSize: 11, color: scheme.outline),
                 ),
               ],
@@ -569,8 +494,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _dataFetchTime(BuildContext context) {
     final last = controller.lastRefreshTime?.toLocal();
     final label = last == null
-        ? '数据获取时间：尚未获取'
-        : '最近数据获取：${last.year}-${_two(last.month)}-${_two(last.day)} '
+        ? '尚无完整同步记录'
+        : '上次完整同步：${last.year}-${_two(last.month)}-${_two(last.day)} '
               '${_two(last.hour)}:${_two(last.minute)}';
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     return Row(
@@ -716,10 +641,6 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _nextExamCard(BuildContext context, Exam exam) {
     final scheme = Theme.of(context).colorScheme;
-    final diff = exam.date.difference(DateTime.now());
-    final days = diff.inDays;
-    final hours = diff.inHours % 24;
-    final minutes = diff.inMinutes % 60;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -740,7 +661,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '下一场考试',
+                    exam.inProgressAt(DateTime.now()) ? '正在考试' : '下一场考试',
                     style: TextStyle(
                       fontSize: 12,
                       color: scheme.onSurfaceVariant,
@@ -761,26 +682,13 @@ class _HomeScreenState extends State<HomeScreen> {
                       color: scheme.onSurfaceVariant,
                     ),
                   ),
+                  if (MediaQuery.textScalerOf(context).scale(14) > 18)
+                    ExamCountdown(exam: exam),
                 ],
               ),
             ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '$days天$hours时$minutes分',
-                  style: const TextStyle(
-                    color: AppTheme.accent,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 15,
-                  ),
-                ),
-                Text(
-                  '剩余',
-                  style: TextStyle(fontSize: 11, color: scheme.outline),
-                ),
-              ],
-            ),
+            if (MediaQuery.textScalerOf(context).scale(14) <= 18)
+              ExamCountdown(exam: exam),
           ],
         ),
       ),

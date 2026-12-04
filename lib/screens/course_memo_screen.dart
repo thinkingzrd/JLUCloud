@@ -27,11 +27,13 @@ class _CourseMemoScreenState extends State<CourseMemoScreen> {
   late final TextEditingController _textController;
   late List<String> _images;
   Timer? _saveTimer;
+  late final String? _memoKey;
   bool _closing = false;
 
   @override
   void initState() {
     super.initState();
+    _memoKey = widget.controller.memoKey(widget.courseName);
     final memo = widget.controller.memoFor(widget.courseName);
     _textController = TextEditingController(text: memo.text);
     _images = List.of(memo.imagePaths);
@@ -45,10 +47,14 @@ class _CourseMemoScreenState extends State<CourseMemoScreen> {
     super.dispose();
   }
 
-  Future<void> _save() => widget.controller.setCourseMemo(
-    widget.courseName,
-    CourseMemo(text: _textController.text.trim(), imagePaths: _images),
-  );
+  Future<void> _save() async {
+    if (_memoKey == null) return;
+    await widget.controller.setCourseMemo(
+      widget.courseName,
+      CourseMemo(text: _textController.text.trim(), imagePaths: _images),
+      expectedKey: _memoKey,
+    );
+  }
 
   void _scheduleSave() {
     _saveTimer?.cancel();

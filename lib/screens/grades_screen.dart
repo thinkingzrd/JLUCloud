@@ -7,6 +7,8 @@ import '../services/grade_calculator.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import 'calculator_screen.dart';
+import 'academic_refresh.dart';
+import 'credit_plan_screen.dart';
 
 class GradesScreen extends StatefulWidget {
   const GradesScreen({super.key, required this.controller});
@@ -27,7 +29,7 @@ class _GradesScreenState extends State<GradesScreen> {
 
   List<Grade> get _filtered {
     var list = _semesterId == null
-        ? c.effectiveGrades
+        ? [...c.effectiveGrades, ...c.grades.where((g) => !g.hasReportedScore)]
         : c.gradesForSemester(_semesterId!);
     list = list.where(_filter.test).toList();
     final q = _query.trim().toLowerCase();
@@ -47,8 +49,10 @@ class _GradesScreenState extends State<GradesScreen> {
   Widget build(BuildContext context) {
     return SafeArea(
       child: RefreshIndicator(
-        onRefresh: c.init,
+        onRefresh: () =>
+            c.hasRealData ? refreshAcademicData(context, c) : c.init(),
         child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           children: [
             Row(
@@ -76,6 +80,17 @@ class _GradesScreenState extends State<GradesScreen> {
               ],
             ),
             const SizedBox(height: 12),
+            ListTile(
+              leading: const Icon(Icons.school_outlined),
+              title: const Text('培养方案学分'),
+              subtitle: const Text('查看已获学分与培养方案要求'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => CreditPlanScreen(controller: c),
+                ),
+              ),
+            ),
             _filterChips(),
             const SizedBox(height: 8),
             GradeFilterPicker(
@@ -150,6 +165,7 @@ class _GradesScreenState extends State<GradesScreen> {
   }
 
   Widget _summary(BuildContext context) {
+    final included = GradeCalculator.effective(_filtered);
     final res = GradeCalculator.summarize(_filtered);
     final credit = GradeCalculator.earnedCredits(_filtered);
     final failed = GradeCalculator.failedCount(_filtered);
@@ -159,47 +175,68 @@ class _GradesScreenState extends State<GradesScreen> {
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: _stat('加权绩点', formatGpa(res.gpa), AppTheme.seed),
-                ),
-                Expanded(
-                  child: _stat(
-                    '加权均分',
-                    formatScore2(res.weightedScore),
-                    AppTheme.accent,
-                  ),
-                ),
-                Expanded(
-                  child: _stat(
-                    '通过学分',
-                    credit.toStringAsFixed(1),
-                    AppTheme.warning,
-                  ),
-                ),
-                Expanded(
-                  child: _stat(
-                    '挂科',
-                    '$failed 门',
-                    failed > 0 ? AppTheme.danger : scheme.outline,
-                  ),
-                ),
-              ],
+            LayoutBuilder(
+              builder: (context, constraints) {
+                // Android scales text nonlinearly. Measure at the value's font size.
+                final cellWidth =
+                    MediaQuery.textScalerOf(context).scale(20) * 4;
+                final count = constraints.maxWidth >= 4 * cellWidth
+                    ? 4
+                    : constraints.maxWidth >= 2 * cellWidth
+                    ? 2
+                    : 1;
+                return Wrap(
+                  runSpacing: 12,
+                  children: [
+                    for (final stat in [
+                      _stat(
+                        '加权绩点',
+                        included.isEmpty ? '—' : formatGpa(res.gpa),
+                        scheme.primary,
+                      ),
+                      _stat(
+                        '加权均分',
+                        included.isEmpty
+                            ? '—'
+                            : formatScore2(res.weightedScore),
+                        scheme.tertiary,
+                      ),
+                      _stat(
+                        '通过学分',
+                        credit.toStringAsFixed(1),
+                        scheme.secondary,
+                      ),
+                      _stat(
+                        '挂科',
+                        '$failed 门',
+                        failed > 0 ? scheme.error : scheme.onSurfaceVariant,
+                      ),
+                    ])
+                      ConstrainedBox(
+                        constraints: BoxConstraints(
+                          minWidth: constraints.maxWidth / count,
+                        ),
+                        child: stat,
+                      ),
+                  ],
+                );
+              },
             ),
             const Divider(height: 24),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              spacing: 12,
+              runSpacing: 4,
               children: [
                 Text(
-                  '参与课程 ${_filtered.length} 门 · 总学分 ${res.totalCredits.toStringAsFixed(1)}',
+                  '参与课程 ${included.length} 门 · 总学分 ${res.totalCredits.toStringAsFixed(1)}',
                   style: TextStyle(
                     fontSize: 12,
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
                 Text(
-                  '简单均分 ${formatScore2(res.simpleScore)}',
+                  '简单均分 ${included.isEmpty ? '—' : formatScore2(res.simpleScore)}',
                   style: TextStyle(
                     fontSize: 12,
                     color: scheme.onSurfaceVariant,
@@ -268,12 +305,14 @@ class _GradesScreenState extends State<GradesScreen> {
             color: Theme.of(context).colorScheme.outline,
           ),
           const SizedBox(width: 6),
-          Text(
-            label,
-            style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w700,
-              color: Theme.of(context).colorScheme.onSurfaceVariant,
+          Flexible(
+            child: Text(
+              label,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
         ],
@@ -283,7 +322,9 @@ class _GradesScreenState extends State<GradesScreen> {
 
   Widget _gradeCard(BuildContext context, Grade g) {
     final scheme = Theme.of(context).colorScheme;
-    final color = g.pass
+    final color = !g.hasReportedScore
+        ? scheme.outline
+        : g.pass
         ? (g.nature == CourseNature.retake
               ? AppTheme.warning
               : gradeColor(g.score, dark: scheme.brightness == Brightness.dark))
@@ -304,7 +345,11 @@ class _GradesScreenState extends State<GradesScreen> {
                   borderRadius: BorderRadius.circular(14),
                 ),
                 child: Text(
-                  g.pass ? formatScore(g.score) : '未过',
+                  !g.hasReportedScore
+                      ? '待出分'
+                      : g.pass
+                      ? formatScore(g.score)
+                      : '未过',
                   style: TextStyle(
                     fontSize: g.pass ? 18 : 15,
                     fontWeight: FontWeight.w800,
@@ -354,7 +399,7 @@ class _GradesScreenState extends State<GradesScreen> {
                     style: TextStyle(fontSize: 11, color: scheme.outline),
                   ),
                   Text(
-                    formatGpa(g.gpa),
+                    g.hasReportedScore ? formatGpa(g.gpa) : '—',
                     style: const TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w800,

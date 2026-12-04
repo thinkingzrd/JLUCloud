@@ -4,12 +4,14 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../data/app_controller.dart';
 import '../data/jlu_parser.dart';
+import '../data/academic_fetch.dart';
+import '../data/academic_snapshot.dart';
 import '../models/models.dart';
+import '../models/credit_plan.dart';
 import '../services/app_update_service.dart';
 import '../services/jlu_login_route.dart';
 import '../services/session_store.dart';
@@ -80,10 +82,13 @@ class _LoginScreenState extends State<LoginScreen> {
   int _fetchPhase = 0;
   String _base = '';
   String _vpnSuffix = '?vpn-12-o2-iedu.jlu.edu.cn';
+  AcademicSnapshot? _snapshot;
   String _semester = '';
   Semester? _currentSemObj;
   List<Semester> _realSemesters = [];
   List<Grade> _realGrades = [];
+  DateTime? _gradesReadAt;
+  String? _gradeOwner;
 
   final bool _webReady =
       !kIsWeb && (defaultTargetPlatform == TargetPlatform.android);
@@ -101,6 +106,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<WebViewController> _createWebView(int attempt) async {
     final controller = WebViewController();
+    await controller.setOverScrollMode(WebViewOverScrollMode.never);
     await controller.setJavaScriptMode(JavaScriptMode.unrestricted);
     await controller.setBackgroundColor(const Color(0xFFFFFFFF));
     await controller.setUserAgent(
@@ -474,81 +480,13 @@ class _LoginScreenState extends State<LoginScreen> {
       _waitForEducationLogin();
       return;
     }
-    String js;
-    if (_fetchPhase == 0) {
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        var SUF='$_vpnSuffix';
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        try {
-          var r = await fetch(BASE + '/jwapp/sys/cjcx/modules/cjcx/xscjcx.do' + SUF, {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:''});
-          post({t:'jluData', phase:0, txt:await r.text(), status:r.status});
-        } catch(e){ post({t:'jluData', phase:0, err:String(e)}); }
-      })();
-      ''';
-    } else if (_fetchPhase == 1) {
-      final semIds = _realSemesters.map((s) => '"${s.id}"').join(',');
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        var SUF='$_vpnSuffix';
-        var SEMS=[$semIds];
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        async function fs(path, body){
-          var r = await fetch(BASE + path + SUF, {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:(body||'')});
-          return {s:r.status, t:await r.text()};
-        }
-        try {
-          var [sem, jc, zc, st] = await Promise.all([
-            fs('/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do', ''),
-            fs('/jwapp/sys/wdkb/modules/jshkcb/jc.do', ''),
-            fs('/jwapp/sys/wdkb/modules/jshkcb/dqzc.do', ''),
-            fs('/jwapp/sys/wdkb/modules/xskcb/cxxsjbxx.do', ''),
-          ]);
-          var dm = '';
-          try { var j = JSON.parse(sem.t); dm = (j.datas.dqxnxq.rows[0] && j.datas.dqxnxq.rows[0].DM) || ''; } catch(e){}
-          if (SEMS.indexOf(dm) < 0) SEMS.unshift(dm);
-          var pairs = await Promise.all(SEMS.map(function(sid){
-            return fs('/jwapp/sys/wdkb/modules/xskcb/cxxszhxqkb.do', 'XNXQDM=' + sid).then(function(r){ return [sid, r]; });
-          }));
-          var out = {}; pairs.forEach(function(p){ out[p[0]] = p[1]; });
-          post({t:'jluData', phase:1, semTxt:sem.t, schMap:out, jcTxt:jc.t, zcTxt:zc.t, stTxt:st.t});
-        } catch(e){ post({t:'jluData', phase:1, err:String(e)}); }
-      })();
-      ''';
-    } else {
-      final semIds = _realSemesters.map((s) => '"${s.id}"').join(',');
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        var SUF='$_vpnSuffix';
-        var SEMS=[$semIds];
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        async function fs(path, body){
-          var r = await fetch(BASE + path + SUF, {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:(body||'')});
-          return {s:r.status, t:await r.text()};
-        }
-        try {
-          var pairs = await Promise.all(SEMS.map(function(sid){
-            var body = 'requestParamStr=' + encodeURIComponent(JSON.stringify({XNXQDM: sid, '*order': '-KSRQ,-KSSJMS'}));
-            return fs('/jwapp/sys/studentWdksapApp/WdksapController/cxxsksap.do', body).then(function(r){ return [sid, r]; });
-          }));
-          var out = {}; pairs.forEach(function(p){ out[p[0]] = p[1]; });
-          post({t:'jluData', phase:2, exMap:out});
-        } catch(e){ post({t:'jluData', phase:2, err:String(e)}); }
-      })();
-      ''';
-    }
-    js = js.replaceFirst('(async function(){', '''(async function(){
-      if(document.querySelector('input[type="password"]')) {
-        window.JluBridge.postMessage(JSON.stringify({t:'educationLoginRequired'}));
-        return;
-      }
-    ''');
+    final js = academicFetchScript(
+      base: _base,
+      vpnSuffix: _vpnSuffix,
+      phase: _fetchPhase,
+      semesters: _realSemesters.map((s) => s.id),
+      refresh: false,
+    );
     unawaited(_runScript(js));
   }
 
@@ -597,7 +535,18 @@ class _LoginScreenState extends State<LoginScreen> {
           _stage = '教务认证完成，正在同步数据';
         });
         _realGrades = JluParser.grades(responseText);
-        final map = <String, Semester>{};
+        _gradeOwner = JluParser.recordOwner(
+          responseText,
+          'xscjcx',
+          pageOwner: data['pageOwner'] as String?,
+        );
+        _gradesReadAt = DateTime.now();
+        final map = <String, Semester>{
+          if (widget.controller.ownsAcademicData(
+            CreditPlan.accountKey(_gradeOwner),
+          ))
+            for (final t in widget.controller.semesters) t.id: t,
+        };
         for (final g in _realGrades) {
           if (g.semesterId.isNotEmpty) {
             map[g.semesterId] = Semester(g.semesterId, g.semesterLabel);
@@ -617,38 +566,10 @@ class _LoginScreenState extends State<LoginScreen> {
             !_realSemesters.any((s) => s.id == _currentSemObj!.id)) {
           _realSemesters.insert(0, _currentSemObj!);
         }
-        final schMap = (data['schMap'] as Map<String, dynamic>?) ?? {};
-        schMap.forEach((k, v) {
-          final m = v as Map<String, dynamic>;
-          if ((m['s'] as num?)?.toInt() == 200) {
-            widget.controller.setSemesterSchedule(
-              k,
-              JluParser.schedule((m['t'] as String?) ?? ''),
-            );
-          }
-        });
-        widget.controller.setSectionTimes(
-          JluParser.sectionTimes((data['jcTxt'] as String?) ?? ''),
-        );
-        widget.controller.setCurrentWeek(
-          JluParser.currentWeek((data['zcTxt'] as String?) ?? ''),
-        );
-        widget.controller.setStudentName(
-          JluParser.studentName((data['stTxt'] as String?) ?? ''),
-        );
+        _snapshot = AcademicSnapshot(data);
         _fetchPhase = 2;
         _goModule('studentWdksapApp', 'wdksap');
       } else if (phase == 2) {
-        final exMap = (data['exMap'] as Map<String, dynamic>?) ?? {};
-        exMap.forEach((k, v) {
-          final m = v as Map<String, dynamic>;
-          if ((m['s'] as num?)?.toInt() == 200) {
-            widget.controller.setSemesterExams(
-              k,
-              JluParser.exams((m['t'] as String?) ?? ''),
-            );
-          }
-        });
         _realFetching = false;
         _pageTimeout?.cancel();
         _blankCheck?.cancel();
@@ -660,11 +581,17 @@ class _LoginScreenState extends State<LoginScreen> {
           (s) => s.id == _semester,
           orElse: () => _realSemesters.first,
         );
-        widget.controller.applyAllRealData(
-          grades: _realGrades,
-          allSemesters: _realSemesters,
-          current: current,
+        final missing = _snapshot!.apply(
+          widget.controller,
+          _realGrades,
+          _realSemesters,
+          current,
+          data,
+          sameSession: false,
+          gradesReadAt: _gradesReadAt,
+          gradeOwner: _gradeOwner,
         );
+        if (missing.isNotEmpty) _notify('已登录，${missing.join('、')}暂未更新');
         _persistSession();
         if (Navigator.canPop(context)) {
           Navigator.of(context).pop(true);
@@ -739,13 +666,9 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   Future<void> _logout() async {
-    try {
-      await _cookieManager?.clearCookies();
-    } catch (_) {}
-    await SessionStore.clearCookies();
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('jlu_data');
-    widget.controller.clearRealData();
+    _realFetching = false;
+    await widget.controller.logout();
+    if (!mounted) return;
     if (_webReady) {
       await _startLogin();
     }
@@ -894,7 +817,7 @@ class _LoginScreenState extends State<LoginScreen> {
     return ListenableBuilder(
       listenable: widget.controller,
       builder: (context, _) {
-        final hasData = widget.controller.grades.isNotEmpty;
+        final hasData = widget.controller.hasRealData;
         final showLogin =
             _loginError != null ||
             (_loginVisible && (widget.forceLogin || !hasData));

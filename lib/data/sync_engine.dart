@@ -5,12 +5,22 @@ import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import 'app_controller.dart';
+import 'academic_fetch.dart';
+import 'academic_snapshot.dart';
 import 'jlu_parser.dart';
 import '../models/models.dart';
+import '../models/credit_plan.dart';
 import '../services/session_store.dart';
 import '../services/jlu_login_route.dart';
 
-enum SyncResult { success, partial, sessionExpired, failed, timedOut }
+enum SyncResult {
+  cancelled,
+  success,
+  partial,
+  sessionExpired,
+  failed,
+  timedOut,
+}
 
 class SyncSummary {
   const SyncSummary({
@@ -35,18 +45,21 @@ class SyncEngine {
   AppController? app;
 
   bool _fetching = false;
+  int _generation = 0;
   int _phase = 0;
+  int _run = 0;
   String _base = '';
   String _vpnSuffix = '?vpn-12-o2-iedu.jlu.edu.cn';
+  AcademicSnapshot? _snapshot;
   String _semester = '';
   Semester? _cur;
   List<Semester> _sems = [];
   List<Grade> _grades = [];
+  DateTime? _gradesReadAt;
+  String? _gradeOwner;
   Completer<SyncResult>? _completer;
   Timer? _timeout;
   SyncSummary? lastSummary;
-  bool _scheduleFailed = false;
-  bool _examFailed = false;
   int _courseCount = 0;
   int _examCount = 0;
 
@@ -93,54 +106,70 @@ class SyncEngine {
   }
 
   Future<SyncResult> refresh(AppController appController) async {
-    app = appController;
     if (_fetching) return _completer?.future ?? SyncResult.failed;
+    app = appController;
+    _generation = appController.sessionGeneration;
+    appController.addListener(_accountChanged);
     _completer = Completer<SyncResult>();
     final result = _completer!.future;
-    appController.setSyncing(true);
     _fetching = true;
     _phase = 0;
+    final run = ++_run;
+    _cur = null;
     lastSummary = null;
-    _scheduleFailed = false;
-    _examFailed = false;
     _courseCount = 0;
     _examCount = 0;
-    _timeout = Timer(const Duration(seconds: 45), () {
-      if (_fetching) _finish(SyncResult.timedOut);
-    });
+    _watchPhase();
+    appController.setSyncing(true);
     try {
       final route = await SessionStore.readLoginRoute().timeout(
         const Duration(seconds: 10),
       );
-      if (!_fetching) return await result;
+      if (!_fetching || _run != run) return await result;
       _base =
           route?.base ??
           'https://vpn.jlu.edu.cn/https/${JluLoginRoute.educationProxyId}';
       _vpnSuffix = route?.suffix ?? '?vpn-12-o2-iedu.jlu.edu.cn';
-      await _restoreSession().timeout(const Duration(seconds: 10));
-      if (!_fetching) return await result;
+      await _restoreSession(run).timeout(const Duration(seconds: 10));
+      if (!_fetching || _run != run) return await result;
       await controller.loadRequest(
         Uri.parse(
           '$_base/jwapp/sys/cjcx/*default/index.do?THEME=purple&EMAP_LANG=zh#/cjcx',
         ),
       );
     } catch (_) {
-      _finish(SyncResult.failed);
+      if (_fetching && _run == run) _finish(SyncResult.failed);
     }
     return result;
   }
 
+  void _accountChanged() {
+    if (_fetching && app!.sessionGeneration != _generation) {
+      ++_run;
+      _finish(SyncResult.cancelled);
+    }
+  }
+
   void _finish(SyncResult result) {
+    app?.removeListener(_accountChanged);
     _timeout?.cancel();
     _timeout = null;
     _fetching = false;
-    app?.setSyncing(false);
     final completer = _completer;
     _completer = null;
+    app?.setSyncing(false);
     if (completer != null && !completer.isCompleted) completer.complete(result);
   }
 
+  void _watchPhase({Duration limit = const Duration(seconds: 90)}) {
+    _timeout?.cancel();
+    _timeout = Timer(limit, () {
+      if (_fetching) _finish(SyncResult.timedOut);
+    });
+  }
+
   void _go(String module, String route) {
+    _watchPhase();
     controller.loadRequest(
       Uri.parse(
         '$_base/jwapp/sys/$module/*default/index.do?THEME=purple&EMAP_LANG=zh#/$route',
@@ -149,94 +178,15 @@ class SyncEngine {
   }
 
   void _injectFetch() {
-    String js;
-    if (_phase == 0) {
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        try {
-          var r = await fetch(BASE + '/jwapp/sys/cjcx/modules/cjcx/xscjcx.do' + '$_vpnSuffix', {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:''});
-          post({t:'sync', phase:0, txt:await r.text(), status:r.status, url:r.url});
-        } catch(e){ post({t:'sync', phase:0, err:String(e)}); }
-      })();
-      ''';
-    } else if (_phase == 1) {
-      final ids = _sems.map((s) => '"${s.id}"').join(',');
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        var SEMS=[$ids];
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        async function fs(path, body){
-          var r = await fetch(BASE + path + '$_vpnSuffix', {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:(body||'')});
-          return {s:r.status, t:await r.text()};
-        }
-        try {
-          var [sem, jc, zc, st] = await Promise.all([
-            fs('/jwapp/sys/wdkb/modules/jshkcb/dqxnxq.do', ''),
-            fs('/jwapp/sys/wdkb/modules/jshkcb/jc.do', ''),
-            fs('/jwapp/sys/wdkb/modules/jshkcb/dqzc.do', ''),
-            fs('/jwapp/sys/wdkb/modules/xskcb/cxxsjbxx.do', '')
-          ]);
-          var dm=''; try{ var j=JSON.parse(sem.t); dm=(j.datas.dqxnxq.rows[0]&&j.datas.dqxnxq.rows[0].DM)||''; }catch(e){}
-          if (SEMS.indexOf(dm)<0) SEMS.unshift(dm);
-          var pairs = await Promise.all(SEMS.map(function(sid){ return fs('/jwapp/sys/wdkb/modules/xskcb/cxxszhxqkb.do','XNXQDM='+sid).then(function(r){ return [sid,r]; }); }));
-          var out={}; pairs.forEach(function(p){ out[p[0]]=p[1]; });
-          post({t:'sync', phase:1, semTxt:sem.t, schMap:out, jcTxt:jc.t, zcTxt:zc.t, stTxt:st.t});
-        } catch(e){ post({t:'sync', phase:1, err:String(e)}); }
-      })();
-      ''';
-    } else {
-      final ids = _sems.map((s) => '"${s.id}"').join(',');
-      js =
-          '''
-      (async function(){
-        var BASE='$_base';
-        var SEMS=[$ids];
-        function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }
-        async function fs(path, body){
-          var r = await fetch(BASE + path + '$_vpnSuffix', {method:'POST', credentials:'include', headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8','X-Requested-With':'XMLHttpRequest'}, body:(body||'')});
-          return {s:r.status, t:await r.text()};
-        }
-        try {
-          var pairs = await Promise.all(SEMS.map(function(sid){
-            var body='requestParamStr='+encodeURIComponent(JSON.stringify({XNXQDM:sid,'*order':'-KSRQ,-KSSJMS'}));
-            return fs('/jwapp/sys/studentWdksapApp/WdksapController/cxxsksap.do', body).then(function(r){ return [sid,r]; });
-          }));
-          var out={}; pairs.forEach(function(p){ out[p[0]]=p[1]; });
-          post({t:'sync', phase:2, exMap:out});
-        } catch(e){ post({t:'sync', phase:2, err:String(e)}); }
-      })();
-      ''';
-    }
-    const sessionGuard = r'''
-      function sessionExpired(response, body) {
-        var url=(response.url||'').toLowerCase();
-        var page=(body||'').toLowerCase();
-        var login=response.status===401 || response.status===403 ||
-          /cas\.jlu\.edu\.cn|\/(login|signin)([/?#]|$)/.test(url) ||
-          (/type\s*=\s*["']password["']/.test(page) && /<form|登录|登陆/.test(page)) ||
-          /统一身份认证|密码登录|登录已过期|登陆过期|请重新登录|请重新登陆/.test(page);
-        if(login) { post({t:'expired'}); throw new Error('SESSION_EXPIRED'); }
-      }
-      if(document.querySelector('input[type="password"]')) {
-        post({t:'expired'}); return;
-      }
-    ''';
-    js = js.replaceAll(
-      "function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }",
-      "function post(p){ try{ window.JluBridge.postMessage(JSON.stringify(p)); }catch(e){} }$sessionGuard",
-    );
-    js = js.replaceAll(
-      "post({t:'sync', phase:0, txt:await r.text(), status:r.status, url:r.url});",
-      "var body=await r.text(); sessionExpired(r,body); post({t:'sync', phase:0, txt:body, status:r.status, url:r.url});",
-    );
-    js = js.replaceAll(
-      "return {s:r.status, t:await r.text()};",
-      "var body=await r.text(); sessionExpired(r,body); return {s:r.status, t:body, u:r.url};",
+    // Loading a VPN module and reading its records have separate deadlines.
+    _watchPhase(limit: const Duration(seconds: 45));
+    final js = academicFetchScript(
+      base: _base,
+      vpnSuffix: _vpnSuffix,
+      phase: _phase,
+      semesters: _sems.map((s) => s.id),
+      refresh: true,
+      run: _run,
     );
     controller.runJavaScript(js).catchError((Object error) {
       if (_fetching) _finish(SyncResult.failed);
@@ -246,7 +196,7 @@ class SyncEngine {
   void _handleBridge(JavaScriptMessage msg) {
     try {
       final data = jsonDecode(msg.message) as Map<String, dynamic>;
-      if (!_fetching) return;
+      if (!_fetching || data['run'] != _run) return;
       if (data['t'] == 'expired') {
         _finish(SyncResult.sessionExpired);
         return;
@@ -274,7 +224,16 @@ class SyncEngine {
           return;
         }
         _grades = JluParser.grades(text);
-        final map = <String, Semester>{};
+        _gradeOwner = JluParser.recordOwner(
+          text,
+          'xscjcx',
+          pageOwner: data['pageOwner'] as String?,
+        );
+        _gradesReadAt = DateTime.now();
+        final map = <String, Semester>{
+          if (app!.ownsAcademicData(CreditPlan.accountKey(_gradeOwner)))
+            for (final t in app!.semesters) t.id: t,
+        };
         for (final g in _grades) {
           if (g.semesterId.isNotEmpty) {
             map[g.semesterId] = Semester(g.semesterId, g.semesterLabel);
@@ -290,56 +249,35 @@ class SyncEngine {
         if (_cur != null && !_sems.any((s) => s.id == _cur!.id)) {
           _sems.insert(0, _cur!);
         }
-        final schMap = (data['schMap'] as Map<String, dynamic>?) ?? {};
-        schMap.forEach((k, v) {
-          final m = v as Map<String, dynamic>;
-          if ((m['s'] as num?)?.toInt() == 200) {
-            final parsed = JluParser.schedule((m['t'] as String?) ?? '');
-            app?.setSemesterSchedule(k, parsed);
-            if (k == _semester) {
-              _courseCount = parsed.map((e) => e.courseName).toSet().length;
-            }
-          } else {
-            _scheduleFailed = true;
-          }
-        });
-        app?.setSectionTimes(
-          JluParser.sectionTimes((data['jcTxt'] as String?) ?? ''),
-        );
-        app?.setCurrentWeek(
-          JluParser.currentWeek((data['zcTxt'] as String?) ?? ''),
-        );
-        app?.setStudentName(
-          JluParser.studentName((data['stTxt'] as String?) ?? ''),
-        );
+        _snapshot = AcademicSnapshot(data);
         _phase = 2;
         _go('studentWdksapApp', 'wdksap');
       } else if (phase == 2) {
-        final exMap = (data['exMap'] as Map<String, dynamic>?) ?? {};
-        exMap.forEach((k, v) {
-          final m = v as Map<String, dynamic>;
-          if ((m['s'] as num?)?.toInt() == 200) {
-            final parsed = JluParser.exams((m['t'] as String?) ?? '');
-            app?.setSemesterExams(k, parsed);
-            if (k == _semester) _examCount = parsed.length;
-          } else {
-            _examFailed = true;
-          }
-        });
         final current = _sems.firstWhere(
           (s) => s.id == _semester,
           orElse: () => _sems.first,
         );
-        app?.applyAllRealData(
-          grades: _grades,
-          allSemesters: _sems,
-          current: current,
+        final target = app!;
+        // The verified snapshot can itself establish a new owner.
+        target.removeListener(_accountChanged);
+        final failed = _snapshot!.apply(
+          target,
+          _grades,
+          _sems,
+          current,
+          data,
+          sameSession: true,
+          gradesReadAt: _gradesReadAt,
+          gradeOwner: _gradeOwner,
         );
-        _persistSession();
-        final failed = <String>[
-          if (_scheduleFailed) '课表',
-          if (_examFailed) '考试',
-        ];
+        _courseCount =
+            target.savedSchedules[_semester]
+                ?.map((e) => e.courseName)
+                .toSet()
+                .length ??
+            0;
+        _examCount = target.savedExams[_semester]?.length ?? 0;
+        _persistSession(target, target.sessionGeneration);
         lastSummary = SyncSummary(
           gradeCount: _grades.length,
           courseCount: _courseCount,
@@ -373,29 +311,33 @@ class SyncEngine {
         lower.contains('统一身份认证');
   }
 
-  Future<void> _restoreSession() async {
+  Future<void> _restoreSession(int run) async {
     try {
       final raw = await SessionStore.readCookies();
       if (raw == null) return;
       final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
       final cm = WebViewCookieManager();
+      final live = <Uri, Set<String>>{};
       for (final c in list) {
         final name = (c['name'] as String?) ?? '';
         final value = (c['value'] as String?) ?? '';
         if (name.isEmpty || value.isEmpty) continue;
+        final domain = c['domain'] as String? ?? 'vpn.jlu.edu.cn';
+        final path = c['path'] as String? ?? '/';
+        final uri = Uri.https(domain.replaceFirst(RegExp(r'^\.'), ''), path);
+        final names = live[uri] ??= (await cm.getCookies(domain: uri))
+            .map((cookie) => cookie.name)
+            .toSet();
+        if (!_fetching || _run != run) return;
+        if (names.contains(name)) continue;
         await cm.setCookie(
-          WebViewCookie(
-            name: name,
-            value: value,
-            domain: (c['domain'] as String?) ?? 'vpn.jlu.edu.cn',
-            path: (c['path'] as String?) ?? '/',
-          ),
+          WebViewCookie(name: name, value: value, domain: domain, path: path),
         );
       }
     } catch (_) {}
   }
 
-  Future<void> _persistSession() async {
+  Future<void> _persistSession(AppController target, int generation) async {
     try {
       final cm = WebViewCookieManager();
       final cookies = <WebViewCookie>[];
@@ -417,6 +359,7 @@ class SyncEngine {
             },
           )
           .toList();
+      if (target.sessionGeneration != generation) return;
       await SessionStore.writeCookies(jsonEncode(list));
     } catch (_) {}
   }

@@ -360,6 +360,8 @@ class FakeController extends PlatformWebViewController {
   void message(String text) =>
       channel.onMessageReceived(JavaScriptMessage(message: text));
   @override
+  Future<void> setOverScrollMode(WebViewOverScrollMode mode) async {}
+  @override
   Future<void> setJavaScriptMode(JavaScriptMode mode) async {}
   @override
   Future<void> setBackgroundColor(Color color) async {}

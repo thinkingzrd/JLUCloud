@@ -14,6 +14,7 @@ import '../services/course_appearance.dart';
 import '../widgets/week_schedule_grid.dart';
 import '../widgets/course_details_sheet.dart';
 import 'schedule_poster_screen.dart';
+import 'academic_refresh.dart';
 
 class ScheduleScreen extends StatefulWidget {
   const ScheduleScreen({super.key, required this.controller});
@@ -174,17 +175,6 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     return matches.isEmpty ? null : matches.first.kind.label;
   }
 
-  int get _semesterWeekCount {
-    var maxWeek = 19;
-    for (final item in c.schedule) {
-      for (final match in RegExp(r'\d+').allMatches(item.weeks)) {
-        final week = int.tryParse(match.group(0) ?? '');
-        if (week != null && week > maxWeek) maxWeek = week;
-      }
-    }
-    return maxWeek;
-  }
-
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
@@ -240,6 +230,14 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                     ),
                   ),
                   const SizedBox(width: 6),
+                  if (c.hasRealData)
+                    IconButton(
+                      tooltip: '刷新教务数据',
+                      icon: const Icon(Icons.refresh),
+                      onPressed: c.syncing
+                          ? null
+                          : () => refreshAcademicData(context, c),
+                    ),
                   Expanded(
                     child: DropdownButtonHideUnderline(
                       child: DropdownButton<Semester>(
@@ -284,6 +282,8 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                 ],
               ),
             ),
+            if (c.scheduleIsStale(c.currentSemester?.id))
+              const Text('课表未更新，下方显示上次保存的记录。'),
             if (_view != 1)
               _weekSelector()
             else
@@ -314,84 +314,74 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     final range = monday == null || sunday == null
         ? ''
         : '${monday.month}.${monday.day}–${sunday.month}.${sunday.day}';
-    return SizedBox(
-      height: 38,
-      child: Stack(
-        children: [
-          Positioned(
-            left: 4,
-            top: 0,
-            bottom: 0,
-            child: IconButton(
-              onPressed: _showScheduleSettings,
-              tooltip: '课表设置',
-              icon: const Icon(Icons.tune_rounded, size: 20),
-            ),
-          ),
-          Row(
+    return Row(
+      children: [
+        IconButton(
+          onPressed: _showScheduleSettings,
+          tooltip: '课表设置',
+          icon: const Icon(Icons.tune_rounded, size: 20),
+        ),
+        Expanded(
+          child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               IconButton(
                 onPressed: _week > 1 ? () => setState(() => _week--) : null,
                 tooltip: '上一周',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.chevron_left, size: 22),
+                icon: const Icon(Icons.chevron_left),
               ),
-              InkWell(
-                onTap: _pickWeek,
-                borderRadius: BorderRadius.circular(10),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 8,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '第 $_week 周',
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      if (range.isNotEmpty) ...[
-                        const SizedBox(width: 8),
+              Flexible(
+                child: InkWell(
+                  onTap: _pickWeek,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      vertical: 6,
+                      horizontal: 2,
+                    ),
+                    child: Wrap(
+                      alignment: WrapAlignment.center,
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
                         Text(
-                          range,
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: scheme.onSurfaceVariant,
+                          '第 $_week 周',
+                          style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
+                        if (range.isNotEmpty)
+                          Text(
+                            range,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
               IconButton(
-                onPressed: _week < _semesterWeekCount
+                onPressed: _week < c.lastTeachingWeek
                     ? () => setState(() => _week++)
                     : null,
                 tooltip: '下一周',
-                visualDensity: VisualDensity.compact,
-                icon: const Icon(Icons.chevron_right, size: 22),
+                icon: const Icon(Icons.chevron_right),
               ),
             ],
           ),
-          if (_view == 2)
-            Positioned(
-              right: 12,
-              top: 0,
-              bottom: 0,
-              child: IconButton(
-                tooltip: '导出本周课表',
-                onPressed: _exportWeek,
-                icon: const Icon(Icons.ios_share_outlined, size: 20),
-              ),
-            ),
-        ],
-      ),
+        ),
+        if (_view == 2)
+          IconButton(
+            tooltip: '导出本周课表',
+            onPressed: _exportWeek,
+            icon: const Icon(Icons.ios_share_outlined, size: 20),
+          ),
+      ],
     );
   }
 
@@ -407,7 +397,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
       builder: (_) => SchedulePosterScreen(
         controller: c,
         week: _week,
-        maxWeek: _semesterWeekCount,
+        maxWeek: c.lastTeachingWeek,
       ),
     ),
   );
@@ -433,7 +423,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (var week = 1; week <= _semesterWeekCount; week++)
+                    for (var week = 1; week <= c.lastTeachingWeek; week++)
                       ChoiceChip(
                         label: Text('第 $week 周'),
                         selected: week == _week,
@@ -567,9 +557,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     final now = DateTime.now();
     final todayDate = DateTime(now.year, now.month, now.day);
     final sem = c.currentSemester;
-    final startStr = sem == null
-        ? null
-        : (c.customStarts[sem.id] ?? AppController.semesterStartDates[sem.id]);
+    final startStr = sem == null ? null : c.semesterStart(sem.id);
     final monday = startStr == null
         ? null
         : DateTime.parse(startStr).add(Duration(days: (_week - 1) * 7));
@@ -807,20 +795,19 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
 
   Widget _horizontalList() {
     final items = c.schedule;
-    final byName = <String, List<ScheduleItem>>{};
+    final courses = <(String, String), List<ScheduleItem>>{};
     for (final k in items) {
-      byName.putIfAbsent(k.courseName, () => []).add(k);
+      courses.putIfAbsent(k.courseIdentity, () => []).add(k);
     }
-    final keys = byName.keys.toList();
     final scheme = Theme.of(context).colorScheme;
     return ListView(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 24),
       children: [
-        if (keys.isNotEmpty)
+        if (courses.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(
-              '共 ${keys.length} 门课',
+              '共 ${courses.length} 门课',
               style: TextStyle(
                 fontWeight: FontWeight.w700,
                 fontSize: 14,
@@ -828,10 +815,11 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
               ),
             ),
           ),
-        if (keys.isEmpty)
+        if (courses.isEmpty)
           const EmptyState(text: '本学期暂无课表')
         else
-          for (final name in keys) _courseBar(name, byName[name]!, scheme),
+          for (final group in courses.values)
+            _courseBar(group.first.courseName, group, scheme),
       ],
     );
   }

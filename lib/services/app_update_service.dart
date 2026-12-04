@@ -39,8 +39,8 @@ class AppRelease {
 class AppUpdateService {
   AppUpdateService._();
 
-  static const currentVersionName = '1.0.67';
-  static const currentVersionCode = 71;
+  static const currentVersionName = '1.0.68';
+  static const currentVersionCode = 72;
 
   static const manifestUrl =
       'https://gitee.com/tktcr/jlucloud-releases/raw/master/update.json';

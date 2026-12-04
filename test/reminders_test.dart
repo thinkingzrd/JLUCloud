@@ -121,17 +121,8 @@ void main() {
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
-      c.grades = [
-        Grade(
-          courseName: '测试',
-          score: 80,
-          credit: 2,
-          kind: CourseKind.values.first,
-          nature: CourseNature.values.first,
-          semesterId: 'old',
-          semesterLabel: '旧学期',
-        ),
-      ];
+      final semester = c.currentSemester!;
+      c.applyAllRealData(grades: [], allSemesters: [semester], current: semester);
       await tester.pumpWidget(
         MaterialApp(
           home: MediaQuery(
